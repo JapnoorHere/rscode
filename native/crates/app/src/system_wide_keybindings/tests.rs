@@ -296,3 +296,18 @@ mod fake_portal {
         OwnedObjectPath::try_from(request).unwrap()
     }
 }
+
+/// Open Folder relaunches the window, so a second `HotKeys::new` runs in the same process.
+#[cfg(windows)]
+#[test]
+fn a_second_hot_keys_in_the_process_takes_the_keys_of_the_first() {
+    let k = candidate("Ctrl+Alt+K", "ctrl+alt+k", "cmd", None, false);
+    let (first_sender, _first_presses) = futures::channel::mpsc::unbounded();
+    let mut first = super::HotKeys::new(first_sender);
+    assert!(first.register(&k));
+    drop(first);
+
+    let (second_sender, _second_presses) = futures::channel::mpsc::unbounded();
+    let mut second = super::HotKeys::new(second_sender);
+    assert!(second.register(&k));
+}
