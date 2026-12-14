@@ -29,7 +29,8 @@ impl HotKeys {
     pub fn new(presses: UnboundedSender<u32>) -> HotKeys {
         *PRESSES.lock().unwrap() = Some(presses);
         let class = w!("RSCodeGlobalShortcuts");
-        // SAFETY: the class is registered once with a static window procedure; the window has no other state.
+        // SAFETY: the class may already exist from an earlier `HotKeys` (RegisterClassW then fails harmlessly); the
+        // window has no state of its own and `Drop` destroys it on this thread.
         let window = unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(window_proc), hInstance: instance, lpszClassName: class, ..std::mem::zeroed() });
