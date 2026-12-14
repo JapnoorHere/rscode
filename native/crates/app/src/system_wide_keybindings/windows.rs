@@ -2,19 +2,20 @@
 //! RegisterHotKey on a hidden window of the main thread, which GPUI's message loop serves WM_HOTKEY to.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 use futures::channel::mpsc::UnboundedSender;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey};
-use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DefWindowProcW, HWND_MESSAGE, RegisterClassW, WM_HOTKEY, WNDCLASSW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, RegisterClassW, WM_HOTKEY, WNDCLASSW};
 use windows_sys::w;
 
 use super::{Candidate, ShortcutRegistry};
 use crate::keybindings;
 
-static PRESSES: OnceLock<UnboundedSender<u32>> = OnceLock::new();
+// Process-wide: a new window (open folder relaunches) replaces the sender, it must not panic.
+static PRESSES: Mutex<Option<UnboundedSender<u32>>> = Mutex::new(None);
 
 /// The hot keys registered on a message-only window; a press sends its id to the receiver `HotKeys::new` was given.
 pub struct HotKeys {
@@ -24,9 +25,9 @@ pub struct HotKeys {
 }
 
 impl HotKeys {
-    /// Makes the window on this thread, GPUI's main one; call it once, the window lives as long as the process.
+    /// Makes the window on this thread, GPUI's main one. A later call takes over the presses from the earlier ones.
     pub fn new(presses: UnboundedSender<u32>) -> HotKeys {
-        PRESSES.set(presses).expect("HotKeys::new runs once");
+        *PRESSES.lock().unwrap() = Some(presses);
         let class = w!("RSCodeGlobalShortcuts");
         // SAFETY: the class is registered once with a static window procedure; the window has no other state.
         let window = unsafe {
@@ -39,6 +40,16 @@ impl HotKeys {
 
     pub fn accelerator(&self, id: u32) -> Option<&str> {
         self.hot_keys.iter().find(|(_, hot_key_id)| **hot_key_id == id).map(|(accelerator, _)| accelerator.as_str())
+    }
+}
+
+impl Drop for HotKeys {
+    /// Destroying the window drops its hot keys, so the next window can take the same keys.
+    fn drop(&mut self) {
+        if !self.window.is_null() {
+            // SAFETY: `window` was made in `new` on this thread and is destroyed once, here.
+            unsafe { DestroyWindow(self.window) };
+        }
     }
 }
 
@@ -68,7 +79,7 @@ impl ShortcutRegistry for HotKeys {
 
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if message == WM_HOTKEY
-        && let Some(presses) = PRESSES.get()
+        && let Some(presses) = PRESSES.lock().unwrap().as_ref()
     {
         let _ = presses.unbounded_send(wparam as u32);
         return 0;
